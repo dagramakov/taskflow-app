@@ -37,9 +37,9 @@ const SEED_PROJECTS_PERSONAL = [
 ];
 
 const PRIO = {
-  high:   { label:"Высокий", color:"#f87171", bg:"#2d1515" },
-  medium: { label:"Средний", color:"#facc15", bg:"#2d2510" },
-  low:    { label:"Низкий",  color:"#4ade80", bg:"#14301e" },
+  high:   { label:"🔥 Высокий", color:"#f87171", bg:"#2d1515" },
+  medium: { label:"Средний",   color:"#facc15", bg:"#2d2510" },
+  low:    { label:"Низкий",    color:"#4ade80", bg:"#14301e" },
 };
 
 const SEED_STATUSES = [
@@ -213,6 +213,32 @@ const uid     = () => Math.random().toString(36).slice(2,10);
 const today   = () => new Date().toISOString().slice(0,10);
 const fmt     = d  => d ? new Date(d+"T00:00:00").toLocaleDateString("ru-RU") : "—";
 const isOverdue = (dl,done) => !done && dl && dl < today();
+const addDays = (dateStr, days) => {
+  const n = parseInt(days, 10);
+  if (!dateStr || !Number.isInteger(n) || n < 0) return null;
+  const d = new Date(dateStr + "T00:00:00");
+  if (isNaN(d.getTime())) return null;
+  d.setDate(d.getDate() + n);
+  return d.toISOString().slice(0,10);
+};
+// Проверка: создаст ли связь taskId→predId цикл в цепочке предшественников
+const wouldCreateCycle = (tasks, taskId, predId) => {
+  let cur = predId;
+  const visited = new Set();
+  while (cur) {
+    if (cur === taskId) return true;
+    if (visited.has(cur)) return true; // существующий цикл в данных
+    visited.add(cur);
+    cur = tasks.find(t=>t.id===cur)?.predecessorId || null;
+  }
+  return false;
+};
+const daysBetween = (from, to) => {
+  if (!from || !to) return null;
+  const a = new Date(from+"T00:00:00"), b = new Date(to+"T00:00:00");
+  if (isNaN(a.getTime()) || isNaN(b.getTime())) return null;
+  return Math.round((b - a) / 86400000);
+};
 
 // Extract date from comment text like "Встреча 14.05." or "Заметка 08.05."
 function extractDateFromComments(comments) {
@@ -391,7 +417,7 @@ const makeCSS = (isDark) => `
   .cb:hover{border-color:${T.green};color:${T.green}}
   .cb.on{background:${T.greenDim};border-color:${T.green};color:${T.green}}
   .ti{flex:1;min-width:0}
-  .tt{font-size:13px;font-weight:600;white-space:normal;word-break:break-word;line-height:1.4}
+  .tt{font-size:14px;font-weight:600;white-space:normal;word-break:break-word;line-height:1.4}
   .tc.done .tt{text-decoration:line-through;color:${T.muted};opacity:.7}
   .tm{display:flex;gap:6px;margin-top:2px;align-items:center;flex-wrap:wrap}
   .chip{font-size:10px;color:${T.muted};display:flex;align-items:center;gap:3px;font-family:'JetBrains Mono',monospace}
@@ -411,7 +437,7 @@ const makeCSS = (isDark) => `
   .et button.on{color:${T.accent};border-bottom:2px solid ${T.accent}}
   .eb{padding:6px 10px 8px 30px}
   .str{display:flex;align-items:center;gap:6px;padding:3px 0}
-  .stitle{font-size:11px;color:${T.text};flex:1}
+  .stitle{font-size:12px;color:${T.text};flex:1}
   .str.done .stitle{text-decoration:line-through;color:${T.muted}}
   .sa{display:flex;gap:5px;margin-top:4px}
   .sa input,.ca input{flex:1;background:${T.card};border:1px solid ${T.border};border-radius:5px;padding:4px 7px;font-size:11px;color:${T.text};outline:none}
@@ -1127,7 +1153,7 @@ function buildAndDownloadHTML(appData) {
     .task-body{flex:1;min-width:0}
     .task-text{color:#1E2235;line-height:1.4;display:block}
     .subtask-list{margin-top:3px;padding-left:4px}
-    .subtask-row{font-size:10px;color:#5A6072;font-style:italic;line-height:1.4;padding:1px 0}
+    .subtask-row{font-size:11px;color:#5A6072;font-style:italic;line-height:1.4;padding:1px 0}
     .subtask-more{font-size:9px;color:#8A94A6;font-style:italic}
     .task-comment{font-size:10px;color:#8A94A6;font-style:italic;margin-top:3px;line-height:1.4;border-left:2px solid #DDE3EE;padding-left:5px}
     .task-more{font-size:10px;color:#8A94A6;padding:5px 10px;font-style:italic}
@@ -1296,6 +1322,7 @@ export default function App() {
   const [filterPrio, setFilterPrio]   = useState("");
   const [filterEmp, setFilterEmp]     = useState("");
   const [filterStatus, setFilterStatus] = useState("");
+  const [sortBy, setSortBy]           = useState("createdAt"); // createdAt | deadline | completedAt
   const [exportOpen, setExportOpen]   = useState(false);
   const [toast, setToast]       = useState(null);
   const [pptxLoading, setPptxLoading]   = useState(false);
@@ -1340,15 +1367,18 @@ export default function App() {
   const addTask = t => {
     const emp = data.employees.find(e=>e.id===t.employeeId);
     const commentDate = extractDateFromComments(t.comments||[]);
+    const finalCreatedAt = commentDate || t.createdAt || today();
     const task = {
-      id:uid(), createdAt:today(), done:false, completedAt:null,
+      id:uid(), done:false, completedAt:null,
+      predecessorId:null, duration:null,
       comments:[], priority:"medium", deadline:null,
       statusId: statuses[0]?.id || null,
-      employeeId:null, assigneeName:"", assignee:"",
+      employeeId:null,
       ...t,
       assigneeName: emp?.name || t.assigneeName || t.assignee || "",
       assignee:     emp?.email|| t.assignee || "",
-      createdAt:    commentDate || t.createdAt || today(),
+      createdAt:    finalCreatedAt,
+      startDate:    t.startDate || finalCreatedAt,
     };
     setData(d=>({...d, tasks:[...d.tasks, task]}));
     // email notification
@@ -1369,16 +1399,51 @@ export default function App() {
   };
   const delTask = id => setData(d=>({...d, tasks:d.tasks.filter(t=>t.id!==id&&t.parentId!==id)}));
 
+
+
   const setTaskStatus = (id, statusId) => {
     const isDone = statusId === doneStatusId;
-    updTask(id, { statusId, done:isDone, completedAt:isDone?today():null });
+    const completedDate = isDone ? today() : null;
+    updTask(id, { statusId, done:isDone, completedAt:completedDate });
+    if (isDone && completedDate) {
+      setData(d=>({
+        ...d,
+        tasks: d.tasks.map(t => {
+          if (t.predecessorId !== id) return t;
+          const newStart = completedDate;
+          // Пересчитываем deadline если задана длительность
+          const newDeadline = t.duration
+            ? addDays(newStart, t.duration)
+            : t.deadline;
+          return {...t, startDate: newStart, deadline: newDeadline};
+        })
+      }));
+    }
   };
 
   const togDone = id => {
     const task = data.tasks.find(t=>t.id===id);
     if (!task) return;
     const isDone = !task.done;
-    updTask(id, { done:isDone, completedAt:isDone?today():null, statusId: isDone?doneStatusId:(statuses[0]?.id||null) });
+    const completedDate = isDone ? today() : null;
+    // При снятии галки — статус "В работе", а не первый по списку
+    const wipStatusId = statuses.find(s=>s.id==="s-wip")?.id
+      || [...statuses].sort((a,b)=>a.order-b.order).find(s=>s.id!==doneStatusId)?.id
+      || statuses[0]?.id || null;
+    updTask(id, { done:isDone, completedAt:completedDate, statusId: isDone?doneStatusId:wipStatusId });
+    // Если задача завершена — обновить startDate и deadline у всех последующих задач
+    if (isDone && completedDate) {
+      setData(d=>({
+        ...d,
+        tasks: d.tasks.map(t => {
+          if (t.predecessorId !== id) return t;
+          const newDeadline = t.duration
+            ? addDays(completedDate, t.duration)
+            : t.deadline;
+          return {...t, startDate: completedDate, deadline: newDeadline};
+        })
+      }));
+    }
   };
 
   const addPort  = name => { const p={id:uid(),name}; setData(d=>({...d,portfolios:[...d.portfolios,p]})); return p; };
@@ -1535,8 +1600,17 @@ export default function App() {
     if (filterPrio)   list = list.filter(t=>t.priority===filterPrio);
     if (filterEmp)    list = list.filter(t=>t.employeeId===filterEmp);
     if (filterStatus) list = list.filter(t=>t.statusId===filterStatus);
+    // Sort
+    list = [...list].sort((a,b)=>{
+      const av = a[sortBy]||"";
+      const bv = b[sortBy]||"";
+      if (!av && !bv) return 0;
+      if (!av) return 1;   // пустые — в конец
+      if (!bv) return -1;
+      return av < bv ? -1 : av > bv ? 1 : 0;
+    });
     return list;
-  },[data.tasks,view,search,filterPrio,filterEmp,filterStatus]);
+  },[data.tasks,view,search,filterPrio,filterEmp,filterStatus,sortBy]);
 
   // ── Breadcrumb ────────────────────────────────────────────────────────────
   const bc = useMemo(()=>{
@@ -1876,6 +1950,12 @@ Actions (всегда добавляй "message"):
                   {data.employees.map(e=><option key={e.id} value={e.id}>{e.name}</option>)}
                 </select>
               )}
+              <select className="fs" value={sortBy} onChange={e=>setSortBy(e.target.value)} style={{color:T.accent,fontWeight:600}}>
+                <option value="createdAt">↑ Дата постановки</option>
+                <option value="startDate">↑ Дата принятия</option>
+                <option value="deadline">↑ Плановая дата</option>
+                <option value="completedAt">↑ Дата исполнения</option>
+              </select>
             </div>
           )}
 
@@ -2116,7 +2196,12 @@ function TaskCard({task,subtasks,statuses,projects,employees,expandedTab,onToggl
                 {name && <span className="chip a"><Icon d={I.user} size={9}/>{name}</span>}
                 {proj  && <span className="chip a"><Icon d={I.project} size={9}/>{proj.name}</span>}
                 {status && <span className="status-pill" style={{background:status.color+"22",color:status.color}}>{status.name}</span>}
-                <span className="chip"><Icon d={I.calendar} size={9}/>{fmt(task.createdAt)}</span>
+                <span className="chip"><Icon d={I.calendar} size={9}/>📅{fmt(task.createdAt)}</span>
+                {task.startDate && task.startDate!==task.createdAt && (
+                  <span className="chip" style={{color:task.predecessorId?T.accent:T.text}}>
+                    <Icon d={I.calendar} size={9}/>🚀{fmt(task.startDate)}
+                  </span>
+                )}
                 {task.deadline && <span className={`chip ${od?"r":""}`}><Icon d={I.calendar} size={9}/>до {fmt(task.deadline)}</span>}
                 {task.done&&task.completedAt && <span className="chip g"><Icon d={I.check} size={9}/>{fmt(task.completedAt)}</span>}
                 {subtasks.length>0 && <span className="chip"><Icon d={I.sub} size={9}/>{doneCount}/{subtasks.length}</span>}
@@ -2170,7 +2255,185 @@ function TaskCard({task,subtasks,statuses,projects,employees,expandedTab,onToggl
 // ─────────────────────────────────────────────────────────────────────────────
 // DASHBOARD VIEW
 // ─────────────────────────────────────────────────────────────────────────────
+// ─────────────────────────────────────────────────────────────────────────────
+// GANTT VIEW
+// ─────────────────────────────────────────────────────────────────────────────
+function GanttView({data}) {
+  const today = () => new Date().toISOString().slice(0,10);
+  const [projectId, setProjectId]   = useState(data.projects[0]?.id||"");
+  const [dateFrom,  setDateFrom]    = useState(()=>{
+    const d = new Date(); d.setDate(1); return d.toISOString().slice(0,10);
+  });
+  const [dateTo, setDateTo] = useState(()=>{
+    const d = new Date(); d.setMonth(d.getMonth()+2); d.setDate(0);
+    return d.toISOString().slice(0,10);
+  });
+
+  const tasks = data.tasks.filter(t=>!t.parentId && t.projectId===projectId);
+  const project = data.projects.find(p=>p.id===projectId);
+
+  // Build timeline days
+  const from = new Date(dateFrom+"T00:00:00");
+  const to   = new Date(dateTo+"T00:00:00");
+  const totalDays = Math.max(1, Math.round((to-from)/86400000)+1);
+  const DAY_W = Math.max(18, Math.min(36, Math.floor(900/totalDays)));
+
+  const dayOffset = (dateStr) => {
+    if (!dateStr) return null;
+    const d = new Date(dateStr+"T00:00:00");
+    const diff = Math.round((d-from)/86400000);
+    return diff;
+  };
+
+  const todayOff = dayOffset(today());
+
+  // Generate month headers
+  const months = [];
+  let cur = new Date(from);
+  while (cur <= to) {
+    const y = cur.getFullYear(), m = cur.getMonth();
+    const label = cur.toLocaleDateString("ru-RU",{month:"short",year:"numeric"});
+    const startOff = Math.max(0, dayOffset(cur.toISOString().slice(0,10)));
+    // find last day of this month in range
+    const endOfMonth = new Date(y,m+1,0);
+    const endOff = Math.min(totalDays-1, dayOffset(endOfMonth.toISOString().slice(0,10)));
+    months.push({label, startOff, width:(endOff-startOff+1)*DAY_W});
+    cur = new Date(y,m+1,1);
+  }
+
+  const PRIO_COLOR = {high:"#f87171", medium:"#facc15", low:"#4ade80"};
+  const BAR_H = 22;
+  const ROW_H = 36;
+  const LABEL_W = 220;
+  const totalW = totalDays * DAY_W;
+
+  return (
+    <div style={{padding:"16px 0"}}>
+      {/* Controls */}
+      <div style={{display:"flex",gap:10,alignItems:"center",flexWrap:"wrap",marginBottom:16,padding:"0 4px"}}>
+        <select value={projectId} onChange={e=>setProjectId(e.target.value)}
+          style={{padding:"5px 10px",borderRadius:7,border:`1px solid ${T.border}`,background:T.card,color:T.text,fontSize:12,fontWeight:600,minWidth:200}}>
+          {data.projects.map(p=>{
+            const port=data.portfolios.find(x=>x.id===p.portfolioId);
+            return <option key={p.id} value={p.id}>{port?port.name+" / ":""}{p.name}</option>;
+          })}
+        </select>
+        <div style={{display:"flex",alignItems:"center",gap:6,fontSize:12,color:T.muted}}>
+          <span>с</span>
+          <input type="date" value={dateFrom} onChange={e=>setDateFrom(e.target.value)}
+            style={{padding:"4px 8px",borderRadius:7,border:`1px solid ${T.border}`,background:T.card,color:T.text,fontSize:12}}/>
+          <span>по</span>
+          <input type="date" value={dateTo} onChange={e=>setDateTo(e.target.value)}
+            style={{padding:"4px 8px",borderRadius:7,border:`1px solid ${T.border}`,background:T.card,color:T.text,fontSize:12}}/>
+        </div>
+        <div style={{fontSize:11,color:T.muted}}>{tasks.length} задач</div>
+      </div>
+
+      {tasks.length===0 && (
+        <div style={{textAlign:"center",padding:"40px 0",color:T.muted,fontSize:13}}>
+          Нет задач в выбранном проекте
+        </div>
+      )}
+
+      {tasks.length>0 && (
+        <div style={{overflowX:"auto",overflowY:"auto",maxHeight:"calc(100vh - 260px)"}}>
+          <div style={{minWidth:LABEL_W+totalW+2,position:"relative"}}>
+            {/* Month headers */}
+            <div style={{display:"flex",height:24,borderBottom:`1px solid ${T.border}`,position:"sticky",top:0,zIndex:10,background:T.surface}}>
+              <div style={{width:LABEL_W,flexShrink:0,borderRight:`1px solid ${T.border}`}}/>
+              <div style={{position:"relative",flex:1}}>
+                {months.map((m,i)=>(
+                  <div key={i} style={{position:"absolute",left:m.startOff*DAY_W,width:m.width,
+                    fontSize:10,fontWeight:700,color:T.muted,padding:"4px 6px",
+                    borderRight:`1px solid ${T.border}`,overflow:"hidden",whiteSpace:"nowrap",
+                    boxSizing:"border-box",top:0,height:24}}>
+                    {m.label}
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* Today line */}
+            {todayOff>=0 && todayOff<totalDays && (
+              <div style={{position:"absolute",left:LABEL_W+todayOff*DAY_W+DAY_W/2,top:24,
+                width:2,height:tasks.length*ROW_H,background:"#f87171",opacity:.6,zIndex:5,
+                pointerEvents:"none"}}/>
+            )}
+
+            {/* Task rows */}
+            {tasks.map((t,i)=>{
+              const start = t.startDate||t.createdAt;
+              const end   = t.completedAt||t.deadline;
+              const sOff  = dayOffset(start);
+              const eOff  = end ? dayOffset(end) : sOff;
+              const inRange = eOff>=0 && sOff<totalDays;
+              const barLeft  = Math.max(0,sOff)*DAY_W;
+              const barRight = Math.min(totalDays-1,eOff!=null?eOff:sOff)*DAY_W+DAY_W;
+              const barW     = Math.max(DAY_W, barRight-barLeft);
+              const color    = t.done?"#4ade80":(PRIO_COLOR[t.priority]||T.accent);
+              const isOD     = !t.done && t.deadline && t.deadline<today();
+
+              return (
+                <div key={t.id} style={{display:"flex",height:ROW_H,borderBottom:`1px solid ${T.border}`,
+                  background:i%2===0?T.bg:T.surface}}>
+                  {/* Label */}
+                  <div style={{width:LABEL_W,flexShrink:0,padding:"0 10px",display:"flex",alignItems:"center",
+                    borderRight:`1px solid ${T.border}`,gap:6,overflow:"hidden"}}>
+                    <div style={{width:8,height:8,borderRadius:"50%",background:color,flexShrink:0}}/>
+                    <div style={{fontSize:11,overflow:"hidden",whiteSpace:"nowrap",textOverflow:"ellipsis",
+                      color:t.done?T.muted:isOD?T.red:T.text,
+                      textDecoration:t.done?"line-through":"none",flex:1}}
+                      title={t.title}>
+                      {t.title}
+                    </div>
+                  </div>
+                  {/* Bar area */}
+                  <div style={{position:"relative",flex:1,overflow:"hidden"}}>
+                    {inRange && (
+                      <div style={{
+                        position:"absolute",
+                        left:barLeft,
+                        width:barW,
+                        top:(ROW_H-BAR_H)/2,
+                        height:BAR_H,
+                        background:t.done?`${color}55`:isOD?`${color}88`:color+"99",
+                        border:`1.5px solid ${color}`,
+                        borderRadius:5,
+                        boxSizing:"border-box",
+                        display:"flex",alignItems:"center",overflow:"hidden",
+                      }}>
+                        <div style={{fontSize:10,padding:"0 6px",whiteSpace:"nowrap",color:T.text,fontWeight:600,overflow:"hidden"}}>
+                          {t.done?"✓ ":""}{barW>60?t.title.slice(0,Math.floor(barW/7)):""}
+                        </div>
+                      </div>
+                    )}
+                    {/* Day grid lines */}
+                    {Array.from({length:totalDays}).map((_,di)=>(
+                      <div key={di} style={{position:"absolute",left:di*DAY_W,top:0,width:1,height:ROW_H,
+                        background:di===todayOff?T.red:T.border,opacity:di===todayOff?0.5:0.3}}/>
+                    ))}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Legend */}
+      <div style={{display:"flex",gap:16,marginTop:12,flexWrap:"wrap",fontSize:10,color:T.muted,padding:"0 4px"}}>
+        <span style={{display:"flex",alignItems:"center",gap:4}}><span style={{width:12,height:4,background:"#4ade80",borderRadius:2,display:"inline-block"}}/>Завершена</span>
+        <span style={{display:"flex",alignItems:"center",gap:4}}><span style={{width:12,height:4,background:"#f87171",borderRadius:2,display:"inline-block"}}/>🔥 Высокий</span>
+        <span style={{display:"flex",alignItems:"center",gap:4}}><span style={{width:12,height:4,background:"#facc15",borderRadius:2,display:"inline-block"}}/>Средний</span>
+        <span style={{display:"flex",alignItems:"center",gap:4}}><span style={{width:12,height:4,background:"#4ade80",borderRadius:2,display:"inline-block"}}/>Низкий</span>
+        <span style={{display:"flex",alignItems:"center",gap:4}}><span style={{width:2,height:12,background:"#f87171",display:"inline-block"}}/>Сегодня</span>
+      </div>
+    </div>
+  );
+}
+
 function DashboardView({data,statuses,onViewProject,onViewPortfolio}) {
+  const [dashTab, setDashTab] = useState("overview"); // overview | gantt
   const root  = data.tasks.filter(t=>!t.parentId);
   const total = root.length, done = root.filter(t=>t.done).length;
   const portStats = data.portfolios.map(p=>({id:p.id,name:p.name,total:root.filter(t=>t.portfolioId===p.id).length,done:root.filter(t=>t.portfolioId===p.id&&t.done).length})).filter(p=>p.total>0);
@@ -2182,6 +2445,22 @@ function DashboardView({data,statuses,onViewProject,onViewPortfolio}) {
   const maxE = Math.max(...empStats.map(e=>e.total),1);
   return (
     <div className="dash">
+      {/* Tab switcher */}
+      <div style={{display:"flex",gap:4,marginBottom:16,borderBottom:`1px solid ${T.border}`,paddingBottom:0}}>
+        {[{id:"overview",label:"📊 Обзор"},{id:"gantt",label:"📅 Диаграмма Ганта"}].map(tab=>(
+          <button key={tab.id} onClick={()=>setDashTab(tab.id)}
+            style={{padding:"7px 16px",border:"none",background:"none",cursor:"pointer",
+              fontSize:13,fontWeight:dashTab===tab.id?700:400,
+              color:dashTab===tab.id?T.accent:T.muted,
+              borderBottom:dashTab===tab.id?`2px solid ${T.accent}`:"2px solid transparent",
+              marginBottom:-1,transition:"all .15s"}}>
+            {tab.label}
+          </button>
+        ))}
+      </div>
+
+      {dashTab==="gantt" && <GanttView data={data}/>}
+      {dashTab==="overview" && <>
       <div className="stats" style={{paddingLeft:0,paddingRight:0}}>
         <div className="stat"><div className="sv" style={{color:T.accent}}>{total-done}</div><div className="sl">Активных</div></div>
         <div className="stat"><div className="sv" style={{color:T.green}}>{done}</div><div className="sl">Выполнено</div></div>
@@ -2214,6 +2493,7 @@ function DashboardView({data,statuses,onViewProject,onViewPortfolio}) {
           {empStats.map(e=><div key={e.id} className="br"><div className="bl">{e.name}</div><div className="bt"><div className="bf" style={{width:`${e.total/maxE*100}%`,background:T.yellow}}/></div><div className="bc-n">{e.done}/{e.total}</div></div>)}
         </div>
       </div>
+      </>}
     </div>
   );
 }
@@ -2427,12 +2707,36 @@ function TaskModal({modal,data,statuses,onSave,onClose}) {
   const [title,setTitle]       = useState(t?.title||"");
   const [employeeId,setEmpId]  = useState(t?.employeeId||"");
   const [priority,setPriority] = useState(t?.priority||"medium");
-  const [deadline,setDeadline] = useState(t?.deadline||"");
-  const [statusId,setStatusId] = useState(t?.statusId||statuses[0]?.id||"");
+  const [createdAt,setCreatedAt]     = useState(t?.createdAt||today());
+  const [startDate,setStartDate]     = useState(t?.startDate||t?.createdAt||today());
+  const [duration,setDuration]       = useState(t?.duration||"");
+  const [deadline,setDeadline]       = useState(t?.deadline||"");
+  const [completedAt,setCompletedAt] = useState(t?.completedAt||"");
+  const [predecessorId,setPredId]    = useState(t?.predecessorId||"");
+  const [statusId,setStatusId]       = useState(t?.statusId||statuses[0]?.id||"");
   const [projectId,setProjectId] = useState(t?.projectId||modal.projectId||"");
   const [projName,setProjName] = useState("");
   const [portName,setPortName] = useState("");
   const [empForm,setEmpForm]   = useState({name:"",role:"",email:"",alias:"",company:"",dept:"",phone:"",note:""});
+
+  // Recalc deadline when startDate changes (if duration set)
+  const handleStartDateChange = (val) => {
+    setStartDate(val);
+    const nd = addDays(val, duration);
+    if (nd) setDeadline(nd);
+  };
+  // Recalc duration when deadline changes (if startDate set)
+  const handleDeadlineChange = (val) => {
+    setDeadline(val);
+    const diff = daysBetween(startDate, val);
+    if (diff !== null && diff > 0) setDuration(String(diff));
+  };
+  // Recalc deadline when duration changes
+  const handleDurationChange = (val) => {
+    setDuration(val);
+    const nd = addDays(startDate, val);
+    if (nd) setDeadline(nd);
+  };
 
   const derivedPortId = useMemo(()=>{
     if (!projectId) return null;
@@ -2448,7 +2752,7 @@ function TaskModal({modal,data,statuses,onSave,onClose}) {
   const save = () => {
     if (modal.type==="task") {
       if (!title.trim()) return;
-      onSave({title:title.trim(),employeeId:employeeId||null,priority,deadline:deadline||null,statusId,projectId:projectId||null,portfolioId:derivedPortId||null});
+      onSave({title:title.trim(),employeeId:employeeId||null,priority,createdAt:createdAt||today(),startDate:startDate||createdAt||today(),duration:(duration&&Number.isInteger(parseInt(duration,10))&&parseInt(duration,10)>0)?parseInt(duration,10):null,deadline:deadline||null,completedAt:completedAt||null,predecessorId:predecessorId||null,statusId,projectId:projectId||null,portfolioId:derivedPortId||null});
     } else if (modal.type==="project") {
       if (!projName.trim()) return;
       onSave({name:projName.trim(),portfolioId:modal.portfolioId||""});
@@ -2494,9 +2798,73 @@ function TaskModal({modal,data,statuses,onSave,onClose}) {
                 {Object.entries(PRIO).map(([k,v])=><option key={k} value={k}>{v.label}</option>)}
               </select>
             </div>
-            <div className="field"><label>Дедлайн</label>
-              <input type="date" value={deadline} onChange={e=>setDeadline(e.target.value)}/>
+          </div>
+          <div className="fr">
+            <div className="field"><label>📅 Дата постановки</label>
+              <input type="date" value={createdAt} onChange={e=>setCreatedAt(e.target.value)}/>
             </div>
+            <div className="field"><label>🚀 Дата принятия к исполнению</label>
+              <input type="date" value={startDate} onChange={e=>handleStartDateChange(e.target.value)}
+                style={{color:predecessorId?T.accent:T.text}}
+                title={predecessorId?"Устанавливается автоматически по дате завершения предшественника":""}/>
+            </div>
+          </div>
+          <div className="fr">
+            <div className="field"><label>⏱ Длительность (дней)</label>
+              <input type="number" min="1" max="365" value={duration}
+                onChange={e=>handleDurationChange(e.target.value)}
+                placeholder="Введите кол-во дней"
+                style={{width:"100%"}}/>
+            </div>
+            <div className="field"><label>🗓 Плановая дата исполнения</label>
+              <input type="date" value={deadline} onChange={e=>handleDeadlineChange(e.target.value)}/>
+            </div>
+          </div>
+          <div className="fr">
+            <div className="field"><label>✅ Фактическая дата исполнения</label>
+              <input type="date" value={completedAt||""} onChange={e=>setCompletedAt(e.target.value||null)}/>
+            </div>
+            {duration && startDate && deadline && (
+              <div className="field" style={{display:"flex",alignItems:"flex-end",paddingBottom:4}}>
+                <div style={{fontSize:10,color:T.muted,lineHeight:1.5}}>
+                  🔄 Пересчёт автоматический<br/>
+                  <span style={{color:T.accent,fontWeight:600}}>{duration} дн.</span> от даты принятия
+                </div>
+              </div>
+            )}
+          </div>
+          <div className="field"><label>🔗 Предшествующая задача</label>
+            <select value={predecessorId} onChange={e=>{
+              const pid = e.target.value;
+              setPredId(pid);
+              // При выборе завершённого предшественника — сразу подставить его дату завершения
+              if (pid) {
+                const pred = data.tasks.find(x=>x.id===pid);
+                if (pred?.completedAt) handleStartDateChange(pred.completedAt);
+              }
+            }}>
+              <option value="">— Нет связи —</option>
+              {data.tasks.filter(x=>{
+                if (x.id===t?.id || x.parentId) return false;
+                // Защита от циклов: исключаем задачи, связь с которыми создаст цикл
+                if (t?.id && wouldCreateCycle(data.tasks, t.id, x.id)) return false;
+                return true;
+              }).map(x=>(
+                <option key={x.id} value={x.id}>
+                  {x.done?"✓ ":"○ "}{x.title.length>50?x.title.slice(0,48)+"…":x.title}
+                </option>
+              ))}
+            </select>
+            {predecessorId && (()=>{
+              const pred = data.tasks.find(x=>x.id===predecessorId);
+              return pred ? (
+                <div style={{fontSize:10,color:pred.done?T.green:T.yellow,marginTop:4}}>
+                  {pred.done
+                    ? `✓ Завершена ${fmt(pred.completedAt)} — дата принятия обновлена`
+                    : `⏳ Ожидает завершения — дата принятия будет установлена автоматически`}
+                </div>
+              ) : null;
+            })()}
           </div>
           <div className="field"><label>Проект</label>
             <select value={projectId} onChange={e=>setProjectId(e.target.value)}>
